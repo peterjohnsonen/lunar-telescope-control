@@ -1,0 +1,15 @@
+\begin{table}[!htb]
+\centering\small
+\caption{Improved cost $J$ (mean over three design records): three optimizer seeds each.}
+\label{tab:runs}
+\begin{tabular}{llccccc}
+\toprule
+Controller & Optimizer & mean $J$ & std & best & time [s] & SA uphill acceptance\\
+\midrule
+LQR & SA & 52.126 & 4.8e-09 & 52.126 & 31 & 45\%\\
+LQR & GA & 52.126 & 2.1e-07 & 52.126 & 26 & --\\
+SMC & SA & 61.186 & 5.9e-04 & 61.185 & 33 & 0\%\\
+SMC & GA & 61.189 & 1.1e-03 & 61.188 & 54 & --\\
+\bottomrule
+\end{tabular}
+\end{table}

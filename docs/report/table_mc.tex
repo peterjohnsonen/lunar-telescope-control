@@ -1,0 +1,18 @@
+\begin{table}[!htb]
+\centering\small
+\caption{Means over 30 unseen ground-motion records on the corrected plant ($J$: mean $\pm$ std; $J - J_{\mathrm{floor}}$: cost above the force floor of Eq.~\eqref{eq:floor}).}
+\label{tab:mc}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Design & $J$ & $J - J_{\mathrm{floor}}$ & RMS $\theta$ [rad] & peak $\theta$ [rad] & peak $x$ [m] & peak $|F|$ [kN]\\
+\midrule
+Open loop & -- & -- & $1.2\times10^{-5}$ & $5.1\times10^{-5}$ & $0.51$ & 0\\ \midrule
+LQR, thesis GA weights & 69.7 $\pm$ 0.9 & 17.20 & $2.7\times10^{-7}$ & $2.1\times10^{-6}$ & $6.6\times10^{-4}$ & 130.8\\
+SMC, thesis surface + SA gains & 124.3 $\pm$ 30.8 & 71.80 & $2.9\times10^{-8}$ & $2.2\times10^{-7}$ & $1.1\times10^{-3}$ & 130.5\\
+LQR, natural weights & 132.4 $\pm$ 1.7 & 79.83 & $1.6\times10^{-7}$ & $1.1\times10^{-6}$ & $1.5\times10^{-3}$ & 130.1\\
+LQR, optimized weights & 52.6 $\pm$ 0.7 & 0.06 & $4.1\times10^{-9}$ & $3.4\times10^{-8}$ & $6.2\times10^{-6}$ & 131.3\\
+SMC, LQR surface + optimized gains & 61.7 $\pm$ 0.8 & 9.20 & $5.3\times10^{-8}$ & $3.9\times10^{-7}$ & $5.2\times10^{-4}$ & 130.7\\
+\bottomrule
+\end{tabular}}
+\end{table}

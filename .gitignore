@@ -1,0 +1,18 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.ipynb_checkpoints/
+.pytest_cache/
+build/
+dist/
+scratch/
+*.log
+# LaTeX build files
+docs/report/*.aux
+docs/report/*.out
+docs/report/*.toc
+docs/report/*.synctex.gz
+docs/report/build/
+.DS_Store

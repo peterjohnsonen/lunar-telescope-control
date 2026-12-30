@@ -1,0 +1,382 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{tikz}
+\usetikzlibrary{decorations.pathmorphing}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{../figures/}{figures/}}
+\captionsetup{font=small,labelfont=bf}
+\renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.07}\renewcommand{\floatpagefraction}{0.75}
+\input{numbers.tex}
+
+\newcommand{\T}{^{\mathsf{T}}}
+
+\title{\textbf{Optimal Control of a Lunar Telescope Under Moonquakes:\\
+an Open-Source Reimplementation, Review and Extension}}
+\author{Ethan Nobre\\[2pt]
+\small Based on the M.S.\ thesis \emph{Optimal Control of Lunar Structures to Seismic Disturbances},\\
+\small Rutgers University, May 2025 (advisor: Prof.\ Haym Benaroya)}
+\date{\small Reimplementation completed December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent A telescope on the lunar surface must stay pointed while moonquakes shake its regolith foundation for minutes to hours. My M.S.\ thesis modeled this as a two-degree-of-freedom foundation--telescope system driven by a Kanai--Tajimi ground motion, and compared discrete sliding-mode control (SMC) with discrete LQR, both tuned by simulated annealing (SA) and a genetic algorithm (GA). The original MATLAB code was lost; this report documents an open-source Python reimplementation. Every deterministic quantity in the thesis (transfer functions, poles, the Lyapunov matrix, controllability and observability matrices) is reproduced to the printed digits, and the telescope-rotation errors of the four controllers match the thesis within about 1\%. The reimplementation also exposed errata and methodological issues: the SMC gains found by the optimizers lie on a ridge whose optimum is the stability boundary of the reaching law, the thesis's SA-tuned controller chatters at the Nyquist frequency when started off the sliding surface, its steady-state error comes from a sliding surface without position terms, and the LQR ``optimum'' is set by the edge of the search box. I then correct the parameters, introduce a unit-consistent cost with a control-effort term, design the sliding surface from a Riccati solution, tune over several ground-motion records, evaluate on \MCn{} unseen records, and close the loop through a Kalman filter. The optimized LQR comes within 0.1\% of a lower bound on the cost set by the soil-spring force and cuts the RMS telescope rotation by a factor of about \RMSreduction{} relative to open loop, to \RMSoptMas{} milliarcseconds. With measured outputs only, sensor noise rather than the control law becomes the limiting factor.
+\end{abstract}
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+Lunar telescopes are attractive because the Moon has no atmosphere and no light pollution, but its surface is seismically active. Shallow moonquakes, deep moonquakes, thermal quakes and meteoroid impacts all shake the surface, and because the dry lunar interior absorbs little seismic energy, the coda of a moonquake can last for an hour \cite{aki1975}. The thesis asked how such shaking affects a telescope on a regolith foundation and how well active control can suppress it.
+
+This report has three goals:
+\begin{enumerate}
+  \item \textbf{Reproduce} the thesis in open-source Python (Sections~\ref{sec:model}--\ref{sec:repro}). All code, tests and notebooks are in the accompanying repository.
+  \item \textbf{Review} it, listing errata and the methodological issues the reimplementation revealed (Section~\ref{sec:review}).
+  \item \textbf{Improve} it, with changes that address each issue (Section~\ref{sec:improve}).
+\end{enumerate}
+
+%=====================================================================
+\section{Model}\label{sec:model}
+%=====================================================================
+\begin{figure}[!htb]
+\centering
+\begin{tikzpicture}[scale=0.9, every node/.style={font=\small}]
+  % ground
+  \fill[gray!25] (-2.6,-0.25) rectangle (2.6,0);
+  \draw[thick] (-2.6,0) -- (2.6,0);
+  \node[below] at (2.2,-0.25) {ground $y(t)$};
+  % spring and damper
+  \draw[thick] (-1.2,0) -- (-1.2,0.3);
+  \draw[thick,decorate,decoration={zigzag,segment length=5,amplitude=4}] (-1.2,0.3) -- (-1.2,1.2);
+  \draw[thick] (-1.2,1.2) -- (-1.2,1.5);
+  \node[left] at (-1.35,0.75) {$k$};
+  \draw[thick] (1.2,0) -- (1.2,0.55);
+  \draw[thick] (0.95,0.55) -- (1.45,0.55);
+  \draw[thick] (1.0,0.75) -- (1.4,0.75) (1.0,0.75) -- (1.0,1.05) (1.4,0.75) -- (1.4,1.05);
+  \draw[thick] (1.2,0.75) -- (1.2,1.5);
+  \node[right] at (1.5,0.8) {$c$};
+  % foundation mass
+  \draw[thick, fill=gray!15] (-2.0,1.5) rectangle (2.0,2.4);
+  \node at (-1.3,1.95) {$m$};
+  \draw[->,thick] (2.2,1.95) -- (3.0,1.95) node[right] {$x$, \ $F$};
+  % telescope
+  \draw[line width=3pt, gray!70] (0,2.4) -- (1.2,5.6);
+  \fill (0,2.4) circle (2.5pt);
+  \fill (0.6,4.0) circle (3pt);
+  \node[right] at (0.7,4.0) {$M,\ I_G$};
+  \draw[dashed] (0,2.4) -- (0,5.6);
+  \draw[->] (0,4.6) arc (90:69:2.2);
+  \node at (0.35,5.0) {$\theta$};
+  \node[left] at (-0.1,2.75) {$K,\ c_t$};
+    \node[right] at (1.3,5.5) {$l$ to c.m.};
+\end{tikzpicture}
+\caption{Foundation mass $m$ on regolith ($k$, $c$) carrying an inverted-pendulum telescope ($M$, $I_G$, $l$) on a rotational spring and damper ($K$, $c_t$). The ground displacement is $y$, and the actuator force $F$ acts on the foundation.}
+\label{fig:schematic}
+\end{figure}
+
+The system of Fig.~\ref{fig:schematic} has generalized coordinates $x$ (absolute foundation displacement) and $\theta$ (telescope rotation). With $T$ and $V$ the kinetic and potential energies and $R$ Rayleigh's dissipation function, Lagrange's equations give
+\begin{align}
+(m+M)\ddot x + Ml(\ddot\theta\cos\theta - \dot\theta^2\sin\theta) + c\dot x + kx &= ky + c\dot y + F, \label{eq:eom1}\\
+Ml\ddot x\cos\theta + I_O\ddot\theta + K\theta - Mgl\sin\theta + c_t\dot\theta &= 0, \label{eq:eom2}
+\end{align}
+with $I_O = I_G + Ml^2$. For small angles,
+\begin{equation}
+\begin{bmatrix} m+M & Ml\\ Ml & I_O\end{bmatrix}\begin{bmatrix}\ddot x\\ \ddot\theta\end{bmatrix}
++ \begin{bmatrix} c & 0\\ 0 & c_t\end{bmatrix}\begin{bmatrix}\dot x\\ \dot\theta\end{bmatrix}
++ \begin{bmatrix} k & 0\\ 0 & K - Mgl\end{bmatrix}\begin{bmatrix} x\\ \theta\end{bmatrix}
+= \begin{bmatrix} ky + c\dot y + F\\ 0\end{bmatrix}.
+\end{equation}
+
+Table~\ref{tab:params} lists the parameters. Three values are not printed in the thesis and were recovered from its state-space matrices: the lunar gravity $g = 1.62$~m/s$^2$, the rounded regolith damping ratio $\zeta = 8.3\times10^{-5}$, and the telescope damper $c_t = 2\zeta_t\sqrt{KM}/l$. With these, the reimplementation reproduces the thesis matrices to every printed digit. The corrected column is discussed in Section~\ref{sec:review}.
+
+\begin{table}[!htb]
+\centering\small
+\caption{Parameters. Foundation: $k = EA_0/L_0$, $m = \rho A_0 L_0$, $c = 2\zeta\sqrt{mk}$, $\zeta = 1/(2Q)$.}
+\label{tab:params}
+\begin{tabular}{lrrl}
+\toprule
+Quantity & Thesis & Corrected & Units\\
+\midrule
+$E$, $A_0$, $L_0$, $\rho$ & \multicolumn{2}{c}{$2.4\times10^5$, 35, 25, 1900} & Pa, m$^2$, m, kg/m$^3$\\
+$k$ & \multicolumn{2}{c}{$3.36\times10^5$} & N/m\\
+$m$ & \multicolumn{2}{c}{$1.6625\times10^6$} & kg\\
+$\zeta$, $c$ & \multicolumn{2}{c}{$8.3\times10^{-5}$, 124} & --, N\,s/m\\
+$K$ & \multicolumn{2}{c}{$7\times10^{7}$} & N\,m/rad\\
+$M$, $l$, $g$ & \multicolumn{2}{c}{3000, 10, 1.62} & kg, m, m/s$^2$\\
+$I_G$ & 37\,500 & 100\,000 & kg\,m$^2$\\
+$c_t$ & 9\,165 & $1.06\times10^{6}$ & N\,m\,s/rad\\
+Rocking mode $\omega_n$, $\zeta$ & 14.41, $9.4\times10^{-4}$ & 13.23, 0.100 & rad/s, --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{Moonquake ground motion}\label{sec:ground}
+%=====================================================================
+The ground acceleration is a stationary Gaussian process $\ddot y_0$ modulated by a deterministic envelope,
+\begin{equation}
+\ddot y(t) = \psi(t)\,\ddot y_0(t),\qquad
+\psi(t) = \begin{cases} (t/t_1)^2, & 0\le t\le t_1\\ 1, & t_1 < t\le t_2\\ e^{-\tau(t-t_2)}, & t > t_2\end{cases}
+\end{equation}
+with $t_1 = 100$~s, $t_2 = 130$~s and $\tau = 0.005$~s$^{-1}$. $\ddot y_0$ has the Kanai--Tajimi power spectral density
+\begin{equation}
+S_{\ddot y\ddot y}(\omega) = S_0\,\frac{1 + 4\zeta_g^2(\omega/\omega_g)^2}{\left[1 - (\omega/\omega_g)^2\right]^2 + 4\zeta_g^2(\omega/\omega_g)^2},
+\end{equation}
+with $\zeta_g = 8.3\times10^{-5}$, $\omega_g = 117$~rad/s and $S_0 = 0.01$~m$^2$/s$^3$. It is synthesized by the spectral representation method \cite{shinozuka1991},
+\begin{equation}
+\ddot y_0(t) = \sqrt{2\Delta\omega}\sum_{k} \sqrt{2S_{\ddot y\ddot y}(\omega_k)}\,\cos(\omega_k t + \phi_k),\qquad \phi_k\sim U[0,2\pi),
+\label{eq:srm}
+\end{equation}
+over 0--50~Hz. Integrating the acceleration drifts (Fig.~\ref{fig:ground}), so the thesis applies a first-order high-pass filter $H(s) = s/(s + 2\pi f_c)$ with $f_c = 0.08$~Hz. Here it is applied after each integration stage, which removes the drift completely.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.80\linewidth]{psd_envelope.pdf}\\[2pt]
+\includegraphics[width=0.56\linewidth]{ground_motion.pdf}
+\caption{Top: envelope and Kanai--Tajimi PSD; the orange curve adds the Clough--Penzien high-pass factor \cite{clough1993}, which removes the finite PSD at $\omega\to0$ that causes drift. Bottom: one synthesized record before and after filtering.}
+\label{fig:ground}
+\end{figure}
+
+With $\zeta_g = 8.3\times10^{-5}$, the spectral peak is only $\zeta_g\omega_g \approx 0.01$~rad/s wide. The thesis does not state how many frequency components were used in \eqref{eq:srm}, and the synthesized amplitude depends strongly on how close a grid point falls to $\omega_g$ (Fig.~\ref{fig:grid}). This work uses $N = 1000$ ($\Delta\omega = 0.314$~rad/s). That gives a peak acceleration of \peakAcc~m/s$^2$, about twice that of the thesis's Fig.~3, but the same telescope response: the open-loop telescope rotation peaks at \OLpeakTh~rad, as in the thesis's Figs.~6--7. The linear and nonlinear models differ by at most \OLdiff~rad, which confirms the small-angle approximation.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.62\linewidth]{amplitude_vs_grid.pdf}
+\caption{Peak synthesized acceleration versus the number of frequency components, for the same random seed.}
+\label{fig:grid}
+\end{figure}
+
+%=====================================================================
+\section{Linear analysis}\label{sec:linear}
+%=====================================================================
+With $s = [x,\ \dot x,\ \theta,\ \dot\theta]\T$, $u = F$ and $d = [y,\ \dot y]\T$, the linear model is $\dot s = As + Bu + Ed$, with $\alpha = I_O(m+M) - M^2l^2$ and
+\begin{equation}
+A = \frac{1}{\alpha}\begin{bmatrix}
+0 & \alpha & 0 & 0\\
+-I_Ok & -I_Oc & Ml(K - Mgl) & Mlc_t\\
+0 & 0 & 0 & \alpha\\
+Mlk & Mlc & (m+M)(Mgl - K) & -(m+M)c_t\end{bmatrix},
+\end{equation}
+\begin{equation}
+B = \frac{1}{\alpha}\begin{bmatrix}0\\ I_O\\ 0\\ -Ml\end{bmatrix},\quad
+E = \frac{1}{\alpha}\begin{bmatrix}0 & 0\\ I_Ok & I_Oc\\ 0 & 0\\ -Mlk & -Mlc\end{bmatrix}.
+\end{equation}
+The reimplementation reproduces the thesis's characteristic polynomial,
+\begin{equation}
+s^4 + 0.02727\,s^3 + 207.8\,s^2 + 0.02095\,s + 41.88,
+\end{equation}
+the numerators of $G(s)$ and $G_d(s)$, the poles $-3.73\times10^{-5}\pm0.449i$ and $-0.0136\pm14.408i$, the controllability and observability matrices, and the printed Lyapunov matrix, all to the printed digits. These values are pinned by the test suite. The two modes are the foundation mode (0.449~rad/s, $\zeta = 8.3\times10^{-5}$) and the coupled rocking mode (14.41~rad/s, $\zeta = 9.4\times10^{-4}$). Figure~\ref{fig:bode} shows the frequency responses: the foundation resonance peaks at $1/(2\zeta)\approx 75.6$~dB, as reported in the thesis.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.85\linewidth]{bode.pdf}
+\caption{Frequency responses from the control force and from the ground displacement to $x$ and $\theta$.}
+\label{fig:bode}
+\end{figure}
+
+The model is discretized with a zero-order hold at $\Delta t = 0.01$~s, computed from the exponential of the augmented matrix $\left[\begin{smallmatrix}A & B & E\\ 0 & 0 & 0\end{smallmatrix}\right]$, which avoids inverting $A$.
+
+%=====================================================================
+\section{Controllers and optimizers}\label{sec:control}
+%=====================================================================
+\paragraph{Sliding-mode control.} With the sliding variable $S[n] = c\T s[n]$ and the smoothed Gao reaching law \cite{gao1995}
+\begin{equation}
+S[n+1] = \epsilon S[n] - \beta\tanh\!\left(S[n]/\varphi\right),\qquad 0<\epsilon<1,\ \beta>0,
+\label{eq:reach}
+\end{equation}
+the control that enforces \eqref{eq:reach} on the disturbance-free model is
+\begin{equation}
+u[n] = -\left(c\T B_d\right)^{-1}\left(-\epsilon S[n] + \beta\tanh(S[n]/\varphi) + c\T A_d s[n]\right).
+\end{equation}
+The thesis uses $c = [0,\ 1,\ 0,\ 1]\T$ (so $S = \dot x + \dot\theta$) and $\varphi = 1$.
+
+\paragraph{LQR.} $u = -Ks$ with $K = (R + B_d\T PB_d)^{-1}B_d\T PA_d$ and $P$ the solution of the discrete algebraic Riccati equation. The thesis uses $Q = \mathrm{diag}(q_x, 0, q_\theta, 0)$ and scalar $R$.
+
+\paragraph{Optimizers.} Both are written from scratch, following the thesis. Simulated annealing \cite{kirkpatrick1983} uses Gaussian moves, the Metropolis acceptance rule and the cooling schedule $T_n = T_0/(1+\alpha n)$, and keeps the best point visited. The genetic algorithm is real-coded, with fitness $1/(f+\upsilon)$, stochastic universal selection, arithmetic crossover $x' = \kappa x_A + (1-\kappa)x_B$, Gaussian mutation and two elite individuals. The thesis cost is
+\begin{equation}
+f = \sum_n s[n]\T s[n]\,\Delta t.
+\label{eq:thesiscost}
+\end{equation}
+
+%=====================================================================
+\section{Reproduction of the thesis results}\label{sec:repro}
+%=====================================================================
+Table~\ref{tab:repro} runs the thesis's own optimized gains on the reimplemented model. The telescope-rotation errors agree within about 1\%, the peak forces within about 5\%, and the ranking of the four designs is identical. Foundation errors agree in order of magnitude; they depend on the particular random record, which cannot be recovered.
+
+\input{table_repro.tex}
+
+Every design needs almost the same peak force. This is a property of the problem, not of the tuning: isolating the telescope requires holding the foundation nearly still in an inertial frame, so the actuator must cancel the regolith spring force $k\,y$. Indeed $k\max|y| = \kYmax$~kN for this record, within 2\% of every controller's peak force. Figure~\ref{fig:cl} shows the best thesis design.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.78\linewidth]{cl_lqr_ga.pdf}
+\caption{LQR with the thesis's GA-optimized weights (cf.\ thesis Fig.~17).}
+\label{fig:cl}
+\end{figure}
+
+%=====================================================================
+\section{Review: errata and methodological findings}\label{sec:review}
+%=====================================================================
+\subsection{Errata}
+Table~\ref{tab:errata} lists errors in the printed thesis. None changes its qualitative conclusions. Items 1 and 6 affect only the printed equations, because the computations used the correct forms.
+
+\begin{table}[!htb]
+\centering\small
+\caption{Errata in the printed thesis.}
+\label{tab:errata}
+\begin{tabular}{rp{0.22\linewidth}p{0.62\linewidth}}
+\toprule
+\# & Location & Issue and correction\\
+\midrule
+1 & Eq.~(33), $B$ & Printed $B = [0,\,-Ml/\alpha,\,0,\,(m+M)/\alpha]\T$ is the response to a torque at the pivot. For the base force, $B = [0,\,I_O/\alpha,\,0,\,-Ml/\alpha]\T$; the reported $G(s)$ and controllability matrix use this correct form.\\
+2 & Table 2, $\omega_n$ & 152.75~rad/s $= \sqrt{K/M}$ mixes a rotational stiffness with a mass. The rocking frequency is $\sqrt{(K - Mgl)/I_O} = 14.40$~rad/s (uncoupled), matching the second pole.\\
+3 & Table 2, $\zeta$ & Listed as 0.1, but the damper implied by the reported $A$ matrix ($c_t = 9165$~N\,m\,s/rad) gives $\zeta = 9.4\times10^{-4}$. For 0.1, $c_t = 2\zeta_t\sqrt{(K-Mgl)I_O}$.\\
+4 & $I_G = \tfrac12MR^2$ & This is the moment of inertia about the long axis. Rocking is about a transverse axis: $M(2l)^2/12 = 10^5$~kg\,m$^2$ for a slender rod of length $2l$.\\
+5 & Units & $K$ is in N\,m/rad (printed N/m); $S_0$ is in m$^2$/s$^3$ (printed m$^2$/s$^2$).\\
+6 & Eq.~(46) & The printed $P$ solves $AX + XA\T + Q = 0$ (MATLAB's \texttt{lyap(A,Q)}), not $A\T P + PA + Q = 0$, which needs \texttt{lyap(A',Q)}. Both are positive definite when $A$ is Hurwitz, so the stability conclusion stands.\\
+7 & Eq.~(4) & The factor $e^{i\omega_k t}$ belongs inside the sum.\\
+8 & Eq.~(23) & ``$c(\dot x - \dot y - F)$'' should read $c(\dot x - \dot y) - F$.\\
+9 & Definition of $x$ & Described as motion relative to the ground, but the equations ($k(x-y)$) use absolute displacement.\\
+10 & Sec.~3.1.6 & SMC parameters called $\eta$, $\epsilon$; Sec.~3.1.4 uses $\beta$, $\epsilon$.\\
+11 & Eq.~(58) & Numerator $\tilde f$, denominator $f$; both should be $\tilde f$.\\
+12 & Cross-references & ``(25) and (27)'' should be (17) and (19); ``equations 30 and 31'' should be (22)--(23); figure references are off by one from Fig.~4 onward; ``according to (61)'' should be (53).\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{The SMC optimum is a ridge on the stability boundary}
+For the sliding variables in this problem ($|S|\sim10^{-4}$), $\tanh(S)\approx S$, so \eqref{eq:reach} is effectively linear:
+\begin{equation}
+S[n+1] \approx (\epsilon - \beta)\,S[n] \equiv \lambda\,S[n].
+\end{equation}
+The cost depends on $(\beta,\epsilon)$ almost only through $\lambda$. Figure~\ref{fig:landscape} shows the cost landscape. The thesis's SA result ($\beta = 1.9789$, $\epsilon = 0.9788$) and both of my re-runs ($\lambda = \aSMClamSA$ for SA and $\aSMClamGA$ for GA) lie on the line $\lambda\approx-1$. The thesis's GA result ($\beta = 0.4205$, $\epsilon = 0.9962$, so $\lambda = 0.58$) is far from the ridge, which explains why its rotation error is 20 times larger than the SA design's. A slowly varying disturbance $w$ enters as $S[n+1] = \lambda S[n] + w$, so $S\approx w/(1-\lambda)$, which is smallest as $\lambda\to-1$. The optimizer therefore pushes the pole onto the unit circle.
+
+The thesis's SA design has $\lambda = -1.0001$, just outside it. During the quake record the unstable mode grows by only $e^{10}$ from round-off and never appears. Started 1~mm/s off the surface, however, $S$ locks into a period-2 oscillation of amplitude \chatS{} (the fixed point of $\beta\tanh S = (1+\epsilon)S$), and the force chatters at 50~Hz with peaks of \chatU~kN (Fig.~\ref{fig:chatter}). That is exactly the behavior the tanh smoothing was meant to prevent.
+
+\begin{figure}[!htb]
+\centering
+\begin{subfigure}{0.62\linewidth}\centering\includegraphics[width=\linewidth]{smc_landscape.pdf}\caption{}\label{fig:landscape}\end{subfigure}\\[4pt]
+\begin{subfigure}{0.72\linewidth}\centering\includegraphics[width=\linewidth]{chattering.pdf}\caption{}\label{fig:chatter}\end{subfigure}
+\caption{(a) Thesis cost over the SMC gain plane; the thesis SA design and both re-runs lie on $\epsilon - \beta\approx-1$. (b) The thesis SA gains started slightly off the surface: period-2 chattering in $S$ and the force.}
+\end{figure}
+
+\subsection{The steady-state error comes from the sliding surface}
+The thesis attributes the foundation steady-state error to the tanh smoothing. The cause is the surface itself: $S = \dot x + \dot\theta$ contains no position terms, so the motion on $S = 0$ leaves any constant offset in $x$ untouched. Figure~\ref{fig:offset} shows a 1~cm offset that the thesis surface never removes.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.66\linewidth]{offset_recovery.pdf}
+\caption{A 1~cm initial foundation offset with no quake: the thesis surface holds it indefinitely, while the LQR-designed surface (Section~\ref{sec:improve}) removes it.}
+\label{fig:offset}
+\end{figure}
+
+\subsection{The LQR optimum is the edge of the search box}
+The LQR gain depends only on the ratio $Q/R$, so optimizing $Q$ and $R$ together has a redundant direction. Worse, \eqref{eq:thesiscost} has no control-effort term, so larger $Q/R$ always lowers the cost. Re-running both optimizers with $\log_{10}q\in[0,16]$ and $\log_{10}R\in[-8,2]$ drives both to the bounds ($q_x = 10^{16}$, $R = 10^{-8}$). The thesis's SA result ($q = 10^{10}$) also sits on a bound, and its GA result ($q\approx10^{15}$) exceeds that bound, so the two runs appear to have used different search ranges. The reported LQR optimum reflects the search box rather than a genuine optimum.
+
+\subsection{Other issues}
+\begin{itemize}
+\item \textbf{Annealing temperature.} With $T_0 = 10^5$ and costs near $10^{-4}$, the Metropolis test accepts \aAccSmc\% (SMC) and \aAccLqr\% (LQR) of uphill moves, so SA is effectively a random walk that keeps its best point. $T_0$ should match the typical cost change.
+\item \textbf{Units in the cost.} \eqref{eq:thesiscost} adds m$^2$, m$^2$/s$^2$, rad$^2$ and rad$^2$/s$^2$. Since $|x|\gg|\theta|$, the telescope rotation (the quantity a telescope cares about) contributes almost nothing.
+\item \textbf{Single realizations.} Each controller was tuned and evaluated on one random record, and each optimizer was run once. Re-running both optimizers on the thesis cost, SA and GA reach the same cost (\aSMCf{} for SMC, \aLQRf{} for LQR), so the SA-versus-GA differences reported in the thesis reflect single runs and different search ranges, not the algorithms.
+\item \textbf{Ground-motion realism.} Beyond the grid sensitivity of Fig.~\ref{fig:grid}, the Kanai--Tajimi PSD is finite at $\omega = 0$, the source of the drift, and accelerations of tens of m/s$^2$ are far larger than recorded moonquake motions \cite{nakamura1982}.
+\item \textbf{State feedback.} Both controllers use all four states, while only $x$ and $\theta$ are measured; an observer is needed.
+\item \textbf{Steady-state metric.} The error at a single final sample is noisy; an RMS over the final window is more robust.
+\end{itemize}
+
+%=====================================================================
+\section{Improvements}\label{sec:improve}
+%=====================================================================
+\paragraph{Corrected model.} The corrected column of Table~\ref{tab:params} uses the transverse moment of inertia and sizes $c_t$ for $\zeta_t = 0.1$. All designs in this section use the corrected plant.
+
+\paragraph{Unit-consistent cost.} Each output is scaled by an allowable value, and control effort is penalized:
+\begin{equation}
+J = \sum_n\left[\left(\frac{x}{x_{\mathrm{ref}}}\right)^2 + \left(\frac{\theta}{\theta_{\mathrm{ref}}}\right)^2 + \left(\frac{F}{F_{\mathrm{ref}}}\right)^2\right]\Delta t,
+\end{equation}
+with $x_{\mathrm{ref}} = 1$~mm, $\theta_{\mathrm{ref}} = 1$~arcsec $= 4.85~\mu$rad and $F_{\mathrm{ref}} = 100$~kN.
+
+\paragraph{A lower bound on $J$.} Section~\ref{sec:repro} showed that isolation requires the actuator to cancel the soil-spring force. A controller that does this exactly, $F = -ky$, leaves $x$ and $\theta$ at zero and pays only the force term, so
+\begin{equation}
+J \gtrsim J_{\mathrm{floor}} = \sum_n\left(\frac{k\,y[n]}{F_{\mathrm{ref}}}\right)^2\Delta t,
+\label{eq:floor}
+\end{equation}
+which averages $\Jfloor$ over the test records. (It is not a strict bound, since the damper force $c\dot y$ and the state terms are traded against each other, but they are four orders of magnitude smaller.) The quantity that separates designs is therefore $J - J_{\mathrm{floor}}$: how much foundation motion and rotation each design lets through.
+
+\paragraph{Sliding surface from LQR.} With $P$ the Riccati solution for $Q = \mathrm{diag}(x_{\mathrm{ref}}^{-2}, 0, \theta_{\mathrm{ref}}^{-2}, 0)$, the surface $c = B_d\T P$ contains position terms, and the motion on $S = 0$ is LQR-optimal; the offset of Fig.~\ref{fig:offset} is removed. A negative reaching-law pole makes $S$ and the command alternate sign every sample, so the gains are constrained to $0\le\lambda\le0.9$ (Fig.~\ref{fig:lambda}). Every optimizer run ends on the constraint $\lambda = 0$, a deadbeat reaching law, but with different $\epsilon = \beta$ (for example $\epsilon = \SMCeps$, $\beta = \SMCbeta$), and all of them give the same cost. This confirms the linear-regime argument above: with $\varphi = 1$ and $|S|\ll1$, the ``sliding-mode'' controller is the linear state feedback
+\begin{equation}
+u[n] = -\left(c\T B_d\right)^{-1} c\T\!\left(A_d - \lambda I\right) s[n],
+\end{equation}
+and only $\lambda$ matters. A genuinely switching controller would need the boundary layer $\varphi$ scaled to $|S|$. A first attempt with $\varphi = 10^{-4}$ was unstable at $\Delta t = 0.01$~s, because the switching gain then exceeds what the sampling rate can support; this is left for future work.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.6\linewidth]{lambda_sweep.pdf}
+\caption{Improved SMC: cost versus the reaching-law pole. Negative poles lower $J$ but command a 50~Hz oscillation.}
+\label{fig:lambda}
+\end{figure}
+
+\paragraph{Optimization.} SA uses a temperature set from the median uphill move; SA and GA each run three seeds with 3000 evaluations each, averaging $J$ over three design records. LQR tunes all four diagonal entries of $Q$ (log-scaled) with $R = F_{\mathrm{ref}}^{-2}$ fixed. Table~\ref{tab:runs} shows that all twelve runs per controller agree to four significant figures, and Fig.~\ref{fig:convb} shows that both optimizers converge within about a hundred evaluations. The position weight again reaches its upper bound ($10^6$), but here the cost is flat beyond it: raising it to $10^{10}$ lowers $J$ from 52.126 to 52.113. The bound is therefore harmless, unlike in the thesis.
+
+\input{table_runs.tex}
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.66\linewidth]{convergence_b.pdf}
+\caption{Convergence with the improved cost: three seeds for each optimizer and controller.}
+\label{fig:convb}
+\end{figure}
+
+\paragraph{Generalization.} All designs are evaluated on \MCn{} ground-motion records not used in tuning (Table~\ref{tab:mc}, Fig.~\ref{fig:mc}). The optimized LQR has $J = \JoptLQR$, only 0.06 above the floor: it lets through RMS rotation of \RMSopt~rad (\RMSoptMas~mas), against \RMSol~rad open loop, and holds the foundation to within 6~$\mu$m. Its scatter across records comes almost entirely from the floor itself, i.e.\ from how strong each record is. The LQR-surface SMC ($J = \JoptSMC$) is second. The thesis designs show why a unit-consistent cost matters: the thesis SMC actually achieves lower RMS rotation than the improved SMC, but lets the foundation drift about twice as far, and its marginally stable reaching law ($\lambda = -1.0001$) gives a large spread in $J$ across records. ``LQR, natural weights'' (the $Q$ of $J$ itself) is the worst design in $J$. Because the ground motion is not white, the LQR weights that minimize $J$ are not the weights that appear in $J$, which is exactly why the weights are worth optimizing.
+
+\input{table_mc.tex}
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.85\linewidth]{mc_rms_theta.pdf}\\[2pt]
+\includegraphics[width=0.85\linewidth]{mc_J.pdf}
+\caption{RMS telescope rotation (top) and cost $J$ (bottom) on \MCn{} unseen records (dots) and their means (bars). The dotted line is the force floor $J_{\mathrm{floor}}$.}
+\label{fig:mc}
+\end{figure}
+
+\paragraph{Output feedback.} A steady-state Kalman filter estimates the velocities from noisy measurements of $x$ and $\theta$, treating the unmeasured ground motion as process noise. Using the optimized LQR gain, Fig.~\ref{fig:lqg} shows that RMS rotation rises from \LQGfull~$\mu$rad (full state) to \LQGlow, \LQGmed{} and \LQGhigh~$\mu$rad for sensor noise of $(1~\mu\mathrm{m}, 0.01~\mu\mathrm{rad})$, $(10~\mu\mathrm{m}, 0.1~\mu\mathrm{rad})$ and $(100~\mu\mathrm{m}, 1~\mu\mathrm{rad})$. Peak force rises with it, from \LQGuFull{} to \LQGuLow, \LQGuMed{} and \LQGuHigh~kN, because the aggressive gain amplifies estimation noise. Output feedback, not the control law, is therefore the limiting factor once full-state performance is near the floor. The natural fix is to tune the LQR weights with the estimator in the loop, and to give the estimator a shaping-filter model of the ground motion so it can predict, rather than merely tolerate, the disturbance.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.62\linewidth]{lqg.pdf}
+\caption{Full-state LQR versus LQG (Kalman filter plus LQR) for three sensor-noise levels.}
+\label{fig:lqg}
+\end{figure}
+
+%=====================================================================
+\section{Conclusions}
+%=====================================================================
+The Python reimplementation reproduces the thesis's deterministic results exactly and its controller results closely, and its main conclusions survive: both SMC and LQR suppress the telescope rotation by orders of magnitude, and offline-tuned controllers are the practical choice. The review sharpens several points. Peak actuator force is fixed by the ground displacement through $k\max|y|$. The thesis's SMC tuning sits on the stability boundary of its reaching law, and its steady-state error comes from a velocity-only sliding surface. Its LQR tuning is set by the search bounds because the cost lacks an effort term. With a unit-consistent cost, an LQR-designed sliding surface and multi-record tuning, both controllers become well-posed, SA and GA agree to four significant figures, and the designs generalize to unseen records. The optimized LQR reaches within 0.1\% of the force floor and reduces RMS telescope rotation about \RMSreduction-fold, to under one milliarcsecond. With the thesis's smoothing, the SMC reduces to a linear state feedback, and it trails LQR on every metric. Once only $x$ and $\theta$ are measured, sensor noise dominates: even with good sensors the RMS rotation grows several-fold and the peak force nearly doubles.
+
+Natural next steps are a shaping-filter model of the ground motion, so the estimator can predict it; LQR weights tuned with the estimator in the loop; a properly scaled boundary layer for a genuinely switching SMC; robustness analysis against regolith-stiffness uncertainty; calibration of the ground-motion intensity to recorded moonquakes; and actuator saturation and bandwidth limits.
+
+\paragraph{Reproducibility.} All results are generated by the scripts in the repository: \texttt{run\_optimizations.py}, \texttt{make\_figures.py} and \texttt{make\_report\_numbers.py}.
+
+\begin{thebibliography}{99}\small\sloppy
+\bibitem{thesis} E.~Nobre, \emph{Optimal Control of Lunar Structures to Seismic Disturbances}, M.S.\ thesis, Rutgers University, 2025.
+\bibitem{aki1975} K.~Aki and B.~Chouet, ``Origin of coda waves: source, attenuation, and scattering effects,'' \emph{J.\ Geophys.\ Res.}, 80(23):3322--3342, 1975.
+\bibitem{benaroya2018} H.~Benaroya, M.~L.~Nagurka and S.~M.~Han, \emph{Mechanical Vibration: Analysis, Uncertainties, and Control}, CRC Press, 2018.
+\bibitem{mottaghi2015} S.~Mottaghi and H.~Benaroya, ``Design of a lunar surface structure. II: Seismic structural analysis,'' \emph{J.\ Aerosp.\ Eng.}, 28(1), 2015.
+\bibitem{shinozuka1991} M.~Shinozuka and G.~Deodatis, ``Simulation of stochastic processes by spectral representation,'' \emph{Appl.\ Mech.\ Rev.}, 44(4):191--204, 1991.
+\bibitem{clough1993} R.~W.~Clough and J.~Penzien, \emph{Dynamics of Structures}, 2nd ed., McGraw-Hill, 1993.
+\bibitem{gao1995} W.~Gao, Y.~Wang and A.~Homaifa, ``Discrete-time variable structure control systems,'' \emph{IEEE Trans.\ Ind.\ Electron.}, 42(2):117--122, 1995.
+\bibitem{kirkpatrick1983} S.~Kirkpatrick, C.~D.~Gelatt and M.~P.~Vecchi, ``Optimization by simulated annealing,'' \emph{Science}, 220(4598):671--680, 1983.
+\bibitem{anderson1990} B.~D.~O.~Anderson and J.~B.~Moore, \emph{Optimal Control: Linear Quadratic Methods}, Prentice Hall, 1990.
+\bibitem{nakamura1982} Y.~Nakamura, G.~V.~Latham and H.~J.~Dorman, ``Apollo lunar seismic experiment---final summary,'' \emph{J.\ Geophys.\ Res.}, 87(S01):A117--A123, 1982.
+\end{thebibliography}
+
+\end{document}
