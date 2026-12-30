@@ -1,7 +1,7 @@
 # Optimal Control of a Lunar Telescope Under Moonquakes
 
-<!-- After pushing to GitHub, replace USER/REPO so the badge works. -->
-![tests](https://github.com/USER/REPO/actions/workflows/tests.yml/badge.svg)
+
+![tests](https://github.com/peterjohnsonen/lunar-telescope-control/actions/workflows/tests.yml/badge.svg)
 
 Open-source Python reimplementation, review, and extension of my M.S. thesis, *Optimal Control of Lunar Structures to Seismic Disturbances* (Rutgers University, 2025; advisor Prof. Haym Benaroya). The original work was done in MATLAB. This version reproduces every deterministic result in the thesis exactly and its controller results closely. It also documents errata and methodological issues found during the reimplementation, and adds improvements that fix them.
 
